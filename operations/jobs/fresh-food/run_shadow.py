@@ -65,15 +65,24 @@ def main() -> int:
         "--output-dir",
         str(output_dir),
     ]
-    result = subprocess.run(command, env=env, text=True, capture_output=True)
     report_path = output_dir / "report.json"
-    if result.returncode and not report_path.exists():
-        print(result.stderr, file=sys.stderr)
-        return result.returncode
+    def version(path):
+        stat = path.stat()
+        return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+    old = {p: version(p) for p in [report_path, *output_dir.glob("snapshot-*.html")] if p.exists()}
+    try:
+        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=140)
+    except subprocess.TimeoutExpired:
+        print("Price collector exceeded 140 seconds; publication disabled", file=sys.stderr)
+        return 124
+    if not report_path.exists() or old.get(report_path) == version(report_path):
+        print("No fresh report; publication disabled", file=sys.stderr)
+        return result.returncode or 1
 
     report = json.loads(report_path.read_text(encoding="utf-8"))
     validation = validate_report(report)
-    snapshots = sorted(output_dir.glob("snapshot-*.html"), key=lambda path: path.stat().st_mtime)
+    snapshots = sorted((p for p in output_dir.glob("snapshot-*.html") if old.get(p) != version(p)), key=lambda path: path.stat().st_mtime)
     if not snapshots:
         raise SystemExit("shadow snapshot was not generated")
     snapshot = snapshots[-1]
@@ -96,7 +105,7 @@ def main() -> int:
     print(json.dumps(status, ensure_ascii=False))
     if result.returncode:
         return result.returncode
-    return 0 if validation["item_count"] else 1
+    return 1 if validation["missing_items"] or validation["error_count"] else 0
 
 
 if __name__ == "__main__":

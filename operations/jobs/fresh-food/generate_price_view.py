@@ -30,6 +30,7 @@ from fresh_price_alert import (  # noqa: E402
     number,
     parse_ymd,
     read_key,
+    NoRedirect,
     request_json,
     row_price,
     ym,
@@ -38,7 +39,7 @@ from fresh_price_alert import (  # noqa: E402
 
 DEFAULT_OUTPUT_DIR = pathlib.Path.home() / ".openclaw" / "workspace" / "outputs" / "fresh-food-price-alert-view"
 DEFAULT_TEMPLATE = DEFAULT_OUTPUT_DIR / "index.html"
-GARAK_ENDPOINT = "http://www.garak.co.kr/homepage/publicdata/dataJsonOpen.do"
+GARAK_ENDPOINT = "https://www.garak.co.kr/homepage/publicdata/dataJsonOpen.do"
 GARAK_PASSWORD_FILE = pathlib.Path(
     os.getenv(
         "GARAK_PASSWORD_FILE",
@@ -315,7 +316,7 @@ def garak_day_rows(password: str, date: dt.date) -> list[dict[str, Any]]:
         f"{GARAK_ENDPOINT}?{query}",
         headers={"User-Agent": "openclaw-fresh-food-price-alert/0.3"},
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.build_opener(NoRedirect()).open(req, timeout=12) as resp:
         payload = json.loads(resp.read().decode("utf-8", errors="replace"))
     rows = payload.get("resultData")
     GARAK_DAY_CACHE[key] = rows if isinstance(rows, list) else []
@@ -423,7 +424,9 @@ def build_item(
     prices = [point["price"] for point in points]
     now_kst = dt.datetime.now(dt.timezone(dt.timedelta(hours=9)))
     garak_series, garak_error = garak_points(item, now_kst, days)
-    garak_current = garak_series[-1]["price"] if garak_series else None
+    if not garak_series or not points:
+        raise RuntimeError("Garak or KAMIS daily series unavailable")
+    garak_current = garak_series[-1]["price"]
     garak_previous = garak_series[-2]["price"] if len(garak_series) >= 2 else None
     garak_delta_day = (
         round((garak_current / garak_previous - 1) * 100, 1)
