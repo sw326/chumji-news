@@ -71,28 +71,40 @@ def add_months(value: dt.date, months: int) -> dt.date:
     return value.replace(year=year, month=month, day=1)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def request_json(endpoint: str, params: dict[str, str]) -> dict[str, Any]:
     query = urllib.parse.urlencode(params, doseq=True, safe="[]:")
     req = urllib.request.Request(
         f"{endpoint}?{query}",
         headers={"User-Agent": "openclaw-fresh-food-price-alert/0.2"},
     )
+    source = next(name for name, url in ENDPOINTS.items() if url == endpoint)
+    opener = urllib.request.build_opener(NoRedirect())
     raw = ""
     for attempt in range(1, REQUEST_ATTEMPTS + 1):
         try:
-            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SECONDS) as resp:
+            # The shared catalog gates all items. Allow a slower second read.
+            timeout = REQUEST_TIMEOUT_SECONDS
+            if source == "recent" and attempt > 1:
+                timeout = min(timeout * 2, 30)
+            with opener.open(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
             break
         except (TimeoutError, urllib.error.URLError) as exc:
-            if attempt >= REQUEST_ATTEMPTS:
+            code = getattr(exc, "code", None)
+            if attempt >= REQUEST_ATTEMPTS or (code and code < 500 and code not in (408, 429)):
                 raise RuntimeError(
-                    f"data.go.kr unavailable after {REQUEST_ATTEMPTS} attempts: {exc}"
-                ) from exc
+                    f"data.go.kr/{source}: {type(exc).__name__} status={code} attempts={attempt}"
+                ) from None
             time.sleep(min(2 ** (attempt - 1), 2))
     try:
         return json.loads(raw)
     except json.JSONDecodeError:
-        return {"raw": raw}
+        raise RuntimeError(f"data.go.kr/{source}: invalid JSON") from None
 
 
 def body(payload: dict[str, Any]) -> dict[str, Any]:
